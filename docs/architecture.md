@@ -6,7 +6,7 @@ This document is for people who want to change devhand or judge whether to trust
 ## Processes
 
 ```mermaid
-flowchart LR
+flowchart TB
     C["MCP client"] -- "JSON-RPC over stdio" --> S["devhand serve"]
     S -- starts --> V["devhand supervise<br>(one per job)"]
     V -- starts --> Z["zsh: your command"]
