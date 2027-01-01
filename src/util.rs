@@ -21,8 +21,7 @@ pub fn home() -> &'static Path {
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
-        let dir = std::env::var_os("DEVHAND_HOME")
-            .map_or_else(|| home().join(".devhand"), PathBuf::from);
+        let dir = std::env::var_os("DEVHAND_HOME").map_or_else(|| home().join(".devhand"), PathBuf::from);
         let _ = make_dir(&dir.join("jobs"));
         dir
     })
@@ -117,11 +116,7 @@ pub fn absolute(path: &str) -> Result<StackPath, String> {
         Some(rest) if rest.starts_with('/') => StackPath::new(home()).join(&rest[1..]),
         _ => StackPath::new(Path::new(path)),
     };
-    if p.is_absolute() {
-        Ok(p)
-    } else {
-        Err(format!("path must be absolute or start with ~/: {path}"))
-    }
+    if p.is_absolute() { Ok(p) } else { Err(format!("path must be absolute or start with ~/: {path}")) }
 }
 
 pub fn make_dir(path: &Path) -> io::Result<()> {
@@ -130,12 +125,7 @@ pub fn make_dir(path: &Path) -> io::Result<()> {
 
 /// Creates a file readable only by the user.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
     f.write_all(bytes)?;
     Ok(f)
 }
@@ -210,9 +200,5 @@ pub fn global_lock(name: &str) -> Result<File, String> {
         .mode(0o600)
         .open(root().join(name))
         .map_err(|e| format!("lock {name}: {e}"))?;
-    if flock(&f, libc::LOCK_EX) {
-        Ok(f)
-    } else {
-        Err(format!("lock {name}: {}", io::Error::last_os_error()))
-    }
+    if flock(&f, libc::LOCK_EX) { Ok(f) } else { Err(format!("lock {name}: {}", io::Error::last_os_error())) }
 }

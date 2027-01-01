@@ -8,7 +8,6 @@ name=${1:-devhand-local}
 keychain=~/Library/Keychains/login.keychain-db
 
 if security find-certificate -c "$name" "$keychain" >/dev/null 2>&1; then
-  echo "certificate $name already exists"
   exit 0
 fi
 
@@ -26,5 +25,5 @@ pass=$(/usr/bin/openssl rand -hex 24)
   -out "$tmp/id.p12" -passout "pass:$pass"
 
 # -x: the private key cannot be exported again. -T: codesign may use it.
-security import "$tmp/id.p12" -k "$keychain" -P "$pass" -x -T /usr/bin/codesign
-echo "certificate $name created"
+security import "$tmp/id.p12" -k "$keychain" -P "$pass" -x -T /usr/bin/codesign >/dev/null
+echo "Created the code-signing certificate $name in your login keychain."

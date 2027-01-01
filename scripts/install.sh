@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds devhand, signs it and installs ~/Applications/devhand.app.
-# A running server keeps its old binary until the client restarts it.
-# The first signature may raise one keychain dialog: choose "Always Allow".
+# Run it again to update. A running server keeps its old binary until your MCP
+# client restarts it.
 set -euo pipefail
 
 here=${0:A:h}
@@ -9,6 +9,19 @@ root=${here:h}
 identity=${DEVHAND_IDENTITY:-devhand-local}
 app=~/Applications/devhand.app
 id=io.github.darkcite.devhand
+
+if [[ $(uname) != Darwin ]]; then
+  echo "devhand runs on macOS only." >&2
+  exit 1
+fi
+if ! command -v cargo >/dev/null; then
+  echo "Rust is missing. Install it from https://rustup.rs and run this again." >&2
+  exit 1
+fi
+if ! xcode-select -p >/dev/null 2>&1; then
+  echo "The Xcode command line tools are missing. Run: xcode-select --install" >&2
+  exit 1
+fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 
 cargo build --release --locked --manifest-path "$root/Cargo.toml"
@@ -37,11 +50,29 @@ cat > "$new/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-codesign --force --sign "$identity" --identifier "$id" --timestamp=none "$new"
+# The first signature may raise a keychain dialog: choose "Always Allow".
+codesign --force --sign "$identity" --identifier "$id" --timestamp=none "$new" 2>/dev/null
 codesign --verify --strict "$new"
-"$new/Contents/MacOS/devhand" version
+"$new/Contents/MacOS/devhand" version >/dev/null
 
 if [[ -e $app ]]; then mv "$app" "$stage/old.app"; fi
 mv "$new" "$app"
-echo "installed $app"
-codesign -d -r- "$app" 2>&1 | grep designated
+
+bin=$app/Contents/MacOS/devhand
+cat <<DONE
+
+Installed devhand $version in $app
+
+Next, tell your MCP client about it, then restart the client.
+
+Claude Desktop: add this to "mcpServers" in
+~/Library/Application Support/Claude/claude_desktop_config.json
+
+    "devhand": { "command": "$bin", "args": ["serve"] }
+
+Claude Code:
+
+    claude mcp add --scope user devhand -- "$bin" serve
+
+Optional: scripts/install-menubar.sh adds a status icon next to the clock.
+DONE

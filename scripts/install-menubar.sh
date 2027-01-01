@@ -10,6 +10,15 @@ app=~/Applications/devhand-menu.app
 id=io.github.darkcite.devhand.menu
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 
+if [[ ! -x ~/Applications/devhand.app/Contents/MacOS/devhand ]]; then
+  echo "Run scripts/install.sh first: the menu bar app shows what devhand reports." >&2
+  exit 1
+fi
+if ! xcrun --find swiftc >/dev/null 2>&1; then
+  echo "The Swift compiler is missing. Run: xcode-select --install" >&2
+  exit 1
+fi
+
 "$here/make-cert.sh" "$identity"
 mkdir -p ~/Applications
 stage=$(mktemp -d ~/Applications/.devhand-XXXXXX)
@@ -35,11 +44,12 @@ cat > "$new/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-codesign --force --sign "$identity" --identifier "$id" --timestamp=none "$new"
+codesign --force --sign "$identity" --identifier "$id" --timestamp=none "$new" 2>/dev/null
 codesign --verify --strict "$new"
 
 pkill -x devhand-menu || true
 if [[ -e $app ]]; then mv "$app" "$stage/old.app"; fi
 mv "$new" "$app"
 open "$app"
-echo "installed and started $app"
+echo "Installed and started $app
+Look for the terminal icon next to the clock."

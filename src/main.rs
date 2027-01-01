@@ -19,6 +19,21 @@ mod tools;
 mod util;
 mod watch;
 
+const HELP: &str = "\
+devhand: a durable shell and safe file edits for AI assistants, over MCP
+
+usage: devhand <command>
+
+  serve         speak MCP over stdin and stdout; your MCP client runs this
+  status        print connected clients and jobs as JSON
+  kill <job>    stop a job and everything it started
+  doctor        check this installation and print what devhand sees
+  version       print the version
+
+Jobs and settings live in ~/.devhand (or $DEVHAND_HOME).
+Documentation: https://github.com/darkcite/devhand
+";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
@@ -40,8 +55,12 @@ fn main() {
             println!("devhand {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        _ => {
-            eprintln!("usage: devhand serve | status | kill <job> | doctor | version");
+        Some("help" | "--help" | "-h") | None => {
+            print!("{HELP}");
+            0
+        }
+        Some(other) => {
+            eprintln!("devhand: unknown or incomplete command: {other}\n\n{HELP}");
             2
         }
     };
@@ -76,11 +95,7 @@ fn doctor() -> i32 {
     println!("state     {}", util::root().display());
     println!("shell     {}", util::config().shell);
     let env = shellenv::get();
-    println!(
-        "env       {} variables, captured from login shell: {}",
-        env.vars.len(),
-        env.captured
-    );
+    println!("env       {} variables, captured from login shell: {}", env.vars.len(), env.captured);
     println!("PATH      {}", env.vars.get("PATH").map_or("", String::as_str));
     println!("disk free {:.1} GiB", util::free_gib());
     let docs = util::home().join("Documents");

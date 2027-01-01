@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # devhand targets macOS. Linux is there because it is a quick second
+        # opinion on everything that is not specific to the Mac.
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --features count-alloc -- -D warnings
+      - run: cargo test --locked
+      - name: Allocation gate
+        run: cargo test --locked --release --features count-alloc --test allocations -- --nocapture
+      - name: Menu bar app compiles
+        if: runner.os == 'macOS'
+        run: xcrun swiftc -swift-version 5 -parse-as-library -typecheck -target arm64-apple-macos14 menubar/DevhandMenu.swift

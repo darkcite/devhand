@@ -24,8 +24,18 @@ const DEFAULT_LINES: usize = 2000;
 const MIN_REV: usize = 12;
 
 const DENY: &[&str] = &[
-    ".env", ".env.*", ".ssh", ".aws", ".gnupg", ".netrc", "id_rsa*", "id_ed25519*", "*.pem",
-    "*.p12", "*.key", "*backup-codes*",
+    ".env",
+    ".env.*",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".netrc",
+    "id_rsa*",
+    "id_ed25519*",
+    "*.pem",
+    "*.p12",
+    "*.key",
+    "*backup-codes*",
 ];
 const ALLOW: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
@@ -175,7 +185,12 @@ fn number(f: Val, key: &str) -> Result<Option<usize>, String> {
 }
 
 fn read_one(
-    out: &mut Vec<u8>, scratch: &mut Vec<u8>, path: &str, start: usize, count: usize, limit: usize,
+    out: &mut Vec<u8>,
+    scratch: &mut Vec<u8>,
+    path: &str,
+    start: usize,
+    count: usize,
+    limit: usize,
 ) -> Result<(), String> {
     let real = resolve(path)?.ok_or("no such file")?;
     load(&real, scratch)?;
@@ -229,9 +244,13 @@ pub fn edit(out: &mut Vec<u8>, files: Val) -> Result<(), String> {
     let mut done = String::new();
     for (path, p) in &plan {
         if let Err(e) = write_atomic(path, p) {
-            return Err(format!("{done}{}: WRITE FAILED: {e}\nthe files shown as written were changed, the others were not", path.display()));
+            return Err(format!(
+                "{done}{}: WRITE FAILED: {e}\nthe files shown as written were changed, the others were not",
+                path.display()
+            ));
         }
-        done += &format!("wrote {} bytes={} rev={}\n", path.display(), p.bytes.len(), Rev::of(&p.bytes).as_str());
+        done +=
+            &format!("wrote {} bytes={} rev={}\n", path.display(), p.bytes.len(), Rev::of(&p.bytes).as_str());
     }
     json::escape(out, &done);
     Ok(())

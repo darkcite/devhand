@@ -46,7 +46,8 @@ pub fn main(dir: &Path) -> i32 {
 
 /// The status appears complete or not at all.
 fn finish(dir: &StackPath, end: End) -> std::io::Result<()> {
-    let mut s = format!("started={}\nended={}\nleftover={}\n", end.started, end.ended, u8::from(end.leftover));
+    let mut s =
+        format!("started={}\nended={}\nleftover={}\n", end.started, end.ended, u8::from(end.leftover));
     for (key, value) in [("exit", end.exit), ("signal", end.signal)] {
         if let Some(v) = value {
             let _ = writeln!(s, "{key}={v}");

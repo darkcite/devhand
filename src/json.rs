@@ -402,7 +402,9 @@ mod tests {
             Value::Bool(b) => v.bool() == Some(*b),
             Value::Number(n) => v.node().kind == Kind::Number && v.u64() == n.as_u64(),
             Value::String(t) => v.str() == Some(t),
-            Value::Array(a) => v.is_array() && v.items().count() == a.len() && v.items().zip(a).all(|(v, s)| same(v, s)),
+            Value::Array(a) => {
+                v.is_array() && v.items().count() == a.len() && v.items().zip(a).all(|(v, s)| same(v, s))
+            }
             Value::Object(o) => v.is_object() && o.iter().all(|(k, s)| v.get(k).is_some_and(|v| same(v, s))),
         }
     }
@@ -417,8 +419,10 @@ mod tests {
             (Err(_), None) => {}
             // `serde_json` rejects lone surrogates and huge exponents; we accept them.
             (Ok(_), None) => assert!(
-                src.windows(3).any(|w| w.eq_ignore_ascii_case(b"\\ud")) || src.iter().any(|b| b"eE".contains(b)),
-                "accepted {}", String::from_utf8_lossy(src)
+                src.windows(3).any(|w| w.eq_ignore_ascii_case(b"\\ud"))
+                    || src.iter().any(|b| b"eE".contains(b)),
+                "accepted {}",
+                String::from_utf8_lossy(src)
             ),
             (Err(at), Some(_)) => panic!("rejected {} at {at}", String::from_utf8_lossy(src)),
         }
@@ -428,8 +432,24 @@ mod tests {
     fn agrees_with_serde_json() {
         for s in [
             r#"{"a":[1,2,{"b":null}],"c":"x\n\u00e9\ud83d\ude00\/","d":-0.5e3,"e":true,"f":false,"":{}}"#,
-            " [ ] ", "{}", "[1,]", "[01]", "{\"a\" 1}", "\"\\x\"", "\"a\tb\"", "nul", "1 2", "-", "", "[[[[", "{\"a\":1,}",
-            "18446744073709551615", "1.0", "\"\\u12\"", "[\"\u{e9}\",\"\\\\\\\"\"]", "[1e5,2E-3]",
+            " [ ] ",
+            "{}",
+            "[1,]",
+            "[01]",
+            "{\"a\" 1}",
+            "\"\\x\"",
+            "\"a\tb\"",
+            "nul",
+            "1 2",
+            "-",
+            "",
+            "[[[[",
+            "{\"a\":1,}",
+            "18446744073709551615",
+            "1.0",
+            "\"\\u12\"",
+            "[\"\u{e9}\",\"\\\\\\\"\"]",
+            "[1e5,2E-3]",
         ] {
             compare(s.as_bytes());
         }
@@ -455,7 +475,9 @@ mod tests {
                 let at = next(s.len());
                 match next(3) {
                     0 => s[at] = alphabet[next(alphabet.len())],
-                    1 => { s.remove(at); }
+                    1 => {
+                        s.remove(at);
+                    }
                     _ => s.insert(at, alphabet[next(alphabet.len())]),
                 }
             }

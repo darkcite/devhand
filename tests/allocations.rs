@@ -12,8 +12,12 @@ fn steady_state_does_not_allocate() {
     let home = std::env::temp_dir().join(format!("devhand-alloc-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_devhand"))
-        .arg("serve").env("DEVHAND_HOME", home.join("state"))
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        .arg("serve")
+        .env("DEVHAND_HOME", home.join("state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let mut id = 0;
@@ -33,7 +37,8 @@ fn steady_state_does_not_allocate() {
     request("initialize", json!({ "protocolVersion": "2025-11-25" }));
     let noise = "i=0; while [ $i -lt 900 ]; do printf '\\033[32mline\\033[0m %s \"q\" \\\\ é\\r\\n' $i; i=$((i+1)); done";
     let done = job(&request("tools/call", tool("run", json!({ "cmd": noise }))));
-    let live = job(&request("tools/call", tool("run", json!({ "cmd": "echo started; sleep 60", "wait_ms": 300 }))));
+    let live =
+        job(&request("tools/call", tool("run", json!({ "cmd": "echo started; sleep 60", "wait_ms": 300 }))));
     let file = home.join("file");
     std::fs::write(&file, "fn main() { \"é\\n\" }\n".repeat(500)).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -44,7 +49,11 @@ fn steady_state_does_not_allocate() {
         ("poll finished", "tools/call", tool("job_poll", json!({ "id": done }))),
         ("poll from offset", "tools/call", tool("job_poll", json!({ "id": done, "offset": 1000 }))),
         ("poll running", "tools/call", tool("job_poll", json!({ "id": live, "wait_ms": 1 }))),
-        ("read", "tools/call", tool("read", json!({ "files": [{ "path": file, "start": 5, "count": 300 }] }))),
+        (
+            "read",
+            "tools/call",
+            tool("read", json!({ "files": [{ "path": file, "start": 5, "count": 300 }] })),
+        ),
     ];
     let mut failed = false;
     for (name, method, params) in cases {

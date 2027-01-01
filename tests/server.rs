@@ -1,119 +1,13 @@
-//! Drives the real binary over stdio, the way a client does.
+//! Behaviour of the real binary, seen from a client.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+mod common;
+
+use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
+use common::{Server, alive, body, field, scratch};
 use serde_json::{Value, json};
-
-struct Server {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    replies: Receiver<Value>,
-    early: HashMap<u64, Value>,
-    next: u64,
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("devhand-test-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::canonicalize(dir).unwrap()
-}
-
-impl Server {
-    fn start(home: &Path) -> Server {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_devhand"))
-            .arg("serve")
-            .env("DEVHAND_HOME", home.join("state"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        let (tx, replies) = channel();
-        std::thread::spawn(move || {
-            for line in out.lines().map_while(Result::ok) {
-                let _ = tx.send(serde_json::from_str(&line).expect("every line is JSON"));
-            }
-        });
-        let stdin = child.stdin.take();
-        let mut s = Server { child, stdin, replies, early: HashMap::new(), next: 1 };
-        let r = s.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {} }));
-        assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
-        s.raw(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
-        s
-    }
-
-    fn raw(&mut self, line: &str) {
-        let stdin = self.stdin.as_mut().unwrap();
-        stdin.write_all(line.as_bytes()).unwrap();
-        stdin.write_all(b"\n").unwrap();
-    }
-
-    fn send(&mut self, method: &str, params: Value) -> u64 {
-        let id = self.next;
-        self.next += 1;
-        self.raw(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string());
-        id
-    }
-
-    fn receive(&mut self, id: u64, limit: Duration) -> Option<Value> {
-        let end = Instant::now() + limit;
-        loop {
-            if let Some(v) = self.early.remove(&id) {
-                return Some(v);
-            }
-            let v = self.replies.recv_timeout(end.saturating_duration_since(Instant::now())).ok()?;
-            self.early.insert(v["id"].as_u64().unwrap_or(0), v);
-        }
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.send(method, params);
-        self.receive(id, Duration::from_secs(40)).expect("a reply")
-    }
-
-    fn call(&mut self, tool: &str, args: Value) -> Result<String, String> {
-        let r = self.request("tools/call", json!({ "name": tool, "arguments": args }));
-        let text = r["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{r}")).to_owned();
-        if r["result"]["isError"] == true { Err(text) } else { Ok(text) }
-    }
-
-    fn run(&mut self, cmd: &str) -> String {
-        self.call("run", json!({ "cmd": cmd })).unwrap()
-    }
-
-    fn close(mut self) {
-        drop(self.stdin.take());
-        assert!(self.child.wait().unwrap().success());
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn field<'a>(out: &'a str, key: &str) -> &'a str {
-    let line = out.lines().next().unwrap();
-    line.split(' ').find_map(|w| w.strip_prefix(key)?.strip_prefix('=')).unwrap_or_else(|| panic!("{key} in {line}"))
-}
-
-fn body(out: &str) -> &str {
-    out.split_once('\n').unwrap().1
-}
-
-fn alive(pid: &str) -> bool {
-    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-    let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    !stat.is_empty() && !stat.starts_with('Z')
-}
 
 #[test]
 fn protocol() {
@@ -121,7 +15,11 @@ fn protocol() {
     let mut s = Server::start(&home);
     assert_eq!(s.request("ping", json!({}))["result"], json!({}));
     let names: Vec<String> = s.request("tools/list", json!({}))["result"]["tools"]
-        .as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
     assert_eq!(names, ["run", "job_poll", "job_kill", "read", "edit"]);
     // A modern client probes with this and falls back to `initialize`.
     assert_eq!(s.request("server/discover", json!({}))["error"]["code"], -32601);
@@ -132,7 +30,12 @@ fn protocol() {
     let r = s.request("initialize", json!({ "protocolVersion": "1900-01-01" }));
     assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
     // A client may also write everything at once and close its end.
-    s.raw(&(0..50).map(|i| format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}}", 900 + i)).collect::<Vec<_>>().join("\n"));
+    s.raw(
+        &(0..50)
+            .map(|i| format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}}", 900 + i))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     drop(s.stdin.take());
     for i in 0..50 {
         assert!(s.receive(900 + i, Duration::from_secs(5)).is_some(), "ping {i}");
@@ -148,7 +51,12 @@ fn run_basics() {
     assert_eq!(field(&out, "exit"), "3");
     assert_eq!(body(&out), "out\nerr\n");
 
-    let out = s.call("run", json!({ "cmd": "pwd; echo $X; cat", "cwd": home, "env": { "X": "a b" }, "stdin": "in\n" })).unwrap();
+    let out = s
+        .call(
+            "run",
+            json!({ "cmd": "pwd; echo $X; cat", "cwd": home, "env": { "X": "a b" }, "stdin": "in\n" }),
+        )
+        .unwrap();
     assert_eq!(body(&out), format!("{}\na b\nin\n", home.display()));
     assert!(s.call("run", json!({ "cmd": "true", "cwd": "/no/such" })).is_err());
     assert!(s.call("run", json!({ "cmd": "true", "cwd": "relative" })).is_err());
@@ -188,7 +96,9 @@ fn long_output_and_offsets() {
         let part = s.call("job_poll", json!({ "id": id, "offset": at })).unwrap();
         all.push_str(body(&part));
         at = field(&part, "next_offset").parse().unwrap();
-        if !part.lines().next().unwrap().contains("more=yes") { break; }
+        if !part.lines().next().unwrap().contains("more=yes") {
+            break;
+        }
     }
     assert_eq!(all, (0..9000).map(|i| format!("ééé {i}\n")).collect::<String>());
 
@@ -237,6 +147,9 @@ fn more_calls_than_workers() {
 #[test]
 #[cfg(target_os = "macos")]
 fn end_is_noticed_quickly() {
+    if std::env::var_os("CI").is_some() {
+        return; // Shared build machines are too noisy for timing.
+    }
     let home = scratch("latency");
     let mut s = Server::start(&home);
     s.run("true");
@@ -257,7 +170,10 @@ fn cancelling_a_call_keeps_the_job() {
     let mut s = Server::start(&home);
     let id = s.send("tools/call", json!({ "name": "run", "arguments": { "cmd": "sleep 2; echo survived" } }));
     std::thread::sleep(Duration::from_millis(700));
-    s.raw(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }).to_string());
+    s.raw(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } })
+            .to_string(),
+    );
     assert!(s.receive(id, Duration::from_secs(3)).is_none());
     let list = s.call("job_poll", json!({})).unwrap();
     let job = list.lines().find(|l| l.contains("echo survived")).expect("listed");
@@ -364,20 +280,36 @@ fn files_read_and_edit() {
     std::fs::write(&a, "one\ntwo\ntwo\n").unwrap();
     Command::new("chmod").arg("755").arg(&a).status().unwrap();
 
-    let out = s.call("read", json!({ "files": [{ "path": a, "start": 2, "count": 1 }, { "path": home.join("none") }] })).unwrap();
+    let out = s
+        .call(
+            "read",
+            json!({ "files": [{ "path": a, "start": 2, "count": 1 }, { "path": home.join("none") }] }),
+        )
+        .unwrap();
     assert!(out.contains("lines 2-2 of 3 ") && out.contains("2\ttwo\n") && out.contains("ERROR"), "{out}");
     let rev = field(&out, "rev").to_owned();
 
     // All or nothing: the second file fails, so the first stays as it was.
-    let bad = s.call("edit", json!({ "files": [
+    let bad = s.call(
+        "edit",
+        json!({ "files": [
         { "path": a, "ops": [{ "old": "one", "new": "1" }] },
-        { "path": b, "ops": [{ "old": "x", "new": "y" }] } ] }));
+        { "path": b, "ops": [{ "old": "x", "new": "y" }] } ] }),
+    );
     assert!(bad.is_err());
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "one\ntwo\ntwo\n");
 
-    assert!(s.call("edit", json!({ "files": [{ "path": a, "ops": [{ "old": "two", "new": "2" }] }] })).unwrap_err().contains("2 times"));
-    assert!(s.call("edit", json!({ "files": [{ "path": a, "content": "x" }] })).unwrap_err().contains("exists"));
-    assert!(s.call("edit", json!({ "files": [{ "path": a, "rev": "0".repeat(64), "content": "x" }] })).is_err());
+    assert!(
+        s.call("edit", json!({ "files": [{ "path": a, "ops": [{ "old": "two", "new": "2" }] }] }))
+            .unwrap_err()
+            .contains("2 times")
+    );
+    assert!(
+        s.call("edit", json!({ "files": [{ "path": a, "content": "x" }] })).unwrap_err().contains("exists")
+    );
+    assert!(
+        s.call("edit", json!({ "files": [{ "path": a, "rev": "0".repeat(64), "content": "x" }] })).is_err()
+    );
 
     s.call("edit", json!({ "files": [
         { "path": a, "rev": rev, "ops": [{ "old": "two", "new": "2", "all": true }, { "old": "one\n", "new": "" }] },
@@ -393,9 +325,19 @@ fn files_read_and_edit() {
     std::os::unix::fs::symlink(&a, home.join("good")).unwrap();
     for p in [".env", "link"] {
         assert!(s.call("read", json!({ "files": [{ "path": home.join(p) }] })).unwrap().contains("refused"));
-        assert!(s.call("edit", json!({ "files": [{ "path": home.join(p), "ops": [{ "old": "1", "new": "2" }] }] })).is_err());
+        assert!(
+            s.call(
+                "edit",
+                json!({ "files": [{ "path": home.join(p), "ops": [{ "old": "1", "new": "2" }] }] })
+            )
+            .is_err()
+        );
     }
-    s.call("edit", json!({ "files": [{ "path": home.join("good"), "ops": [{ "old": "2\n2", "new": "3" }] }] })).unwrap();
+    s.call(
+        "edit",
+        json!({ "files": [{ "path": home.join("good"), "ops": [{ "old": "2\n2", "new": "3" }] }] }),
+    )
+    .unwrap();
     assert!(home.join("good").is_symlink());
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "3\n");
 
@@ -413,12 +355,16 @@ fn old_jobs_are_pruned_and_state_is_private() {
     std::fs::write(home.join("state/config.json"), r#"{ "keep_mb": 1, "log_cap_mb": 2 }"#).unwrap();
     let mut s = Server::start(&home);
     let big = s.run("head -c 1500000 /dev/zero | tr '\\0' 'x'");
-    let running = s.call("run", json!({ "cmd": "head -c 1500000 /dev/zero; sleep 30", "wait_ms": 500 })).unwrap();
+    let running =
+        s.call("run", json!({ "cmd": "head -c 1500000 /dev/zero; sleep 30", "wait_ms": 500 })).unwrap();
     let dir = Path::new(field(&big, "log")).parent().unwrap();
     for f in ["cmd", "spec", "out.log", "status"] {
         assert_eq!(std::fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o77, 0, "{f}");
     }
-    assert!(s.run("while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done").contains("reason=log_cap"));
+    assert!(
+        s.run("while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done")
+            .contains("reason=log_cap")
+    );
     s.close();
     let mut s = Server::start(&home);
     std::thread::sleep(Duration::from_secs(2));
@@ -431,7 +377,10 @@ fn status_shows_servers_and_jobs() {
     let home = scratch("status");
     let devhand = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_devhand"))
-            .args(args).env("DEVHAND_HOME", home.join("state")).output().unwrap();
+            .args(args)
+            .env("DEVHAND_HOME", home.join("state"))
+            .output()
+            .unwrap();
         (out.status.success(), String::from_utf8(out.stdout).unwrap())
     };
     let status = || serde_json::from_str::<Value>(&devhand(&["status"]).1).unwrap();
@@ -446,7 +395,10 @@ fn status_shows_servers_and_jobs() {
     assert_eq!(s["servers"].as_array().unwrap().len(), 2);
     assert_eq!(s["servers"][0]["client"], "unknown");
     assert_eq!((&s["running"][0]["id"], &s["running"][0]["cmd"]), (&json!(id), &json!("sleep 30")));
-    assert_eq!((&s["finished"][0]["exit"], &s["finished"][0]["cmd"]), (&json!(4), &json!("echo one ; exit 4")));
+    assert_eq!(
+        (&s["finished"][0]["exit"], &s["finished"][0]["cmd"]),
+        (&json!(4), &json!("echo one ; exit 4"))
+    );
 
     assert!(devhand(&["kill", &id]).0);
     assert!(!devhand(&["kill", "nosuchjob"]).0);

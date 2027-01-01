@@ -183,7 +183,14 @@ impl Worker {
                 let name = param("name").and_then(Val::str).unwrap_or_default();
                 self.slot.cancelled.store(false, Ordering::Relaxed);
                 self.slot.request.store(id.id_hash(), Ordering::Release);
-                let known = call(out, &mut self.scratch, self.slot, id, name, param("arguments").unwrap_or(json::EMPTY));
+                let known = call(
+                    out,
+                    &mut self.scratch,
+                    self.slot,
+                    id,
+                    name,
+                    param("arguments").unwrap_or(json::EMPTY),
+                );
                 self.slot.request.store(0, Ordering::Release);
                 if !known {
                     error(out, Some(id), -32602, &format!("unknown tool: {name}"));
@@ -200,9 +207,7 @@ impl Worker {
 }
 
 /// Writes the whole reply of a tool call. False if there is no such tool.
-fn call(
-    out: &mut Vec<u8>, scratch: &mut Vec<u8>, slot: &Slot, id: Val, name: &str, args: Val,
-) -> bool {
+fn call(out: &mut Vec<u8>, scratch: &mut Vec<u8>, slot: &Slot, id: Val, name: &str, args: Val) -> bool {
     begin(out, id);
     out.extend_from_slice(br#""result":{"content":[{"type":"text","text":""#);
     let start = out.len();

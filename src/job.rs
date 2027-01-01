@@ -9,13 +9,13 @@
 //! `status`  written once, when the job has ended, as `key=value` lines
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::text::{self, Lines};
 use crate::util::{self, StackPath};
@@ -30,22 +30,20 @@ const LOW_DISK_GIB: f64 = 5.0;
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const ID_LEN: usize = 10;
 
-/// Start time in hundredths of a second, then two random characters, so that
-/// names sort by age.
+/// The start time in steps of 4 microseconds, so names sort by age. Creating
+/// the directory fails if the id is taken; the next try has a later time.
 #[derive(Clone, Copy)]
 pub struct Id([u8; ID_LEN]);
 
 impl Id {
-    fn new() -> std::io::Result<Id> {
-        let mut raw = [0u8; 2];
-        File::open("/dev/urandom")?.read_exact(&mut raw)?;
-        let random = u64::from(raw[0] % 32) << 5 | u64::from(raw[1] % 32);
-        let bits = (util::now_ms() / 10) << 10 | random;
+    fn new() -> Id {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let steps = now.as_micros() / 4;
         let mut id = [0u8; ID_LEN];
         for (i, c) in id.iter_mut().enumerate() {
-            *c = ALPHABET[(bits >> (5 * (ID_LEN - 1 - i)) & 31) as usize];
+            *c = ALPHABET[(steps >> (5 * (ID_LEN - 1 - i)) & 31) as usize];
         }
-        Ok(Id(id))
+        Id(id)
     }
 
     /// Ids come from the model, so nothing but the alphabet is accepted.
@@ -112,10 +110,14 @@ impl Reason {
 
 #[derive(Clone, Copy)]
 pub enum State {
-    Running { started: u64 },
+    Running {
+        started: u64,
+    },
     Done(End),
     /// The supervisor died without writing a status (reboot, SIGKILL).
-    Lost { started: u64 },
+    Lost {
+        started: u64,
+    },
 }
 
 fn read_end(dir: &StackPath) -> Option<End> {
@@ -162,7 +164,7 @@ where
     let env = shellenv::get();
     let fail = |e: std::io::Error| format!("cannot create job: {e}");
     let id = loop {
-        let id = Id::new().map_err(fail)?;
+        let id = Id::new();
         match fs::DirBuilder::new().mode(0o700).create(id.dir()) {
             Ok(()) => break id,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -174,12 +176,8 @@ where
     if let Some(input) = run.stdin {
         util::write_private(&dir.join("stdin"), input.as_bytes()).map_err(fail)?;
     }
-    let log = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(dir.join("out.log"))
-        .map_err(fail)?;
+    let log =
+        OpenOptions::new().append(true).create(true).mode(0o600).open(dir.join("out.log")).map_err(fail)?;
     // The lock travels to the supervisor as its stdin. It belongs to the open
     // file, so it stays held until the supervisor exits, however that happens.
     let spec = OpenOptions::new()

@@ -1,48 +1,53 @@
 # devhand
 
-A minimal [MCP](https://modelcontextprotocol.io) server that gives an AI assistant a durable native
-shell and safe file edits on your Mac. One small Rust binary, no IDE, no GUI, no async runtime.
+[![CI](https://github.com/darkcite/devhand/actions/workflows/ci.yml/badge.svg)](https://github.com/darkcite/devhand/actions/workflows/ci.yml)
 
-## Tools
+**Lets an AI assistant run commands and edit files on your Mac, without losing work when a call times out.**
 
-| Tool | What it does |
-|---|---|
-| `run` | Runs a shell command as a job. Returns `exit=N` and the output, or `state=running` with a job id. |
-| `job_poll` | Follows a job, or lists recent jobs of all sessions. |
-| `job_kill` | Stops a job and everything it started. |
-| `read` | Reads files with line numbers and a SHA-256 `rev`. |
-| `edit` | Exact-text replacements or whole files. All files are checked before any is written. |
+devhand is a small [MCP](https://modelcontextprotocol.io) server. You connect it to Claude Desktop, Claude Code
+or another MCP client, and the assistant gets a real macOS shell: your tools, your `PATH`, your logins. It is one
+Rust binary with no runtime to install.
 
-## How jobs work
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/menubar-dark.png">
+  <img src="docs/menubar-light.png" width="360" alt="The devhand menu bar panel: connected client, two running jobs with stop buttons, and recent results">
+</picture>
 
-Clients drop tool calls that take too long, sometimes after the work is done. So no call waits more than
-30 seconds, and the work does not depend on the call:
+> [!WARNING]
+> devhand gives the assistant a full shell with your rights. There is no sandbox. Read [Security](#security)
+> before you install it.
 
-- Every command runs under its own `devhand supervise` process. It survives the end of the call, a
-  cancelled call, and a restart of the server or the client.
-- A job is a directory, `~/.devhand/jobs/<id>/`: the command, the raw log and, at the end, a status file.
-  Any later session can read it.
-- Output goes straight to the log file. Background children cannot block a call by holding a pipe open.
-  They are left running when the command ends, and reported as `leftover=yes`.
-- The command is run from a file, so its text does not show up in `ps` or match `pgrep -f`.
-- `job_kill` and `max_runtime_s` stop only what the job itself started.
-- The Mac does not idle-sleep while a job runs.
+## Why
 
-There is no terminal and stdin is empty, so nothing can sit waiting for a password or an editor.
+Most shell tools for assistants run a command inside the call. Desktop clients give up on a call after about a
+minute, so a long build is lost, or worse, keeps running while the assistant starts it again.
+
+In devhand every command is a **job** that lives outside the call:
+
+- **Nothing is lost.** A job continues when the call times out, the client restarts or the server crashes. Any
+  later session can pick up its output and exit code.
+- **Nothing hangs.** Every call returns within 30 seconds. There is no terminal, so nothing can wait for a
+  password or an editor, and a background process cannot block the reply.
+- **Sessions do not get in each other's way.** Many can work at the same time. Edits to the same file are
+  applied one after the other, and an outdated edit is refused.
+- **Long output stays readable.** The assistant gets the start and the end, the full log stays on disk.
+- **It is light.** About 7 MB of memory and 1 ms on top of starting a shell.
 
 ## Install
 
-Needs Rust and the Xcode command line tools.
+You need macOS 14 or later, [Rust](https://rustup.rs) 1.88 or later and the Xcode command line tools
+(`xcode-select --install`).
 
 ```sh
+git clone https://github.com/darkcite/devhand.git
+cd devhand
 scripts/install.sh
 ```
 
-This builds `~/Applications/devhand.app` and signs it with a self-signed certificate that it creates in
-your login keychain. macOS ties access to folders such as `~/Documents` to that signature, so you grant it
-once and it survives updates. The app has no window and no Dock icon; your MCP client starts it.
+The script builds devhand, installs it as `~/Applications/devhand.app` and prints the lines for your client:
 
-Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.json`:
+**Claude Desktop.** Add devhand to `~/Library/Application Support/Claude/claude_desktop_config.json`, then quit
+and reopen Claude:
 
 ```json
 {
@@ -55,70 +60,129 @@ Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.j
 }
 ```
 
-`devhand status` prints servers and jobs as JSON. `devhand doctor` prints the captured environment, folder access and a test job.
-
-## Menu bar status
+**Claude Code:**
 
 ```sh
-scripts/install-menubar.sh
+claude mcp add --scope user devhand -- ~/Applications/devhand.app/Contents/MacOS/devhand serve
 ```
 
-This adds a small app next to the clock. The icon shows how many jobs are running. Click it for the
-connected clients, running jobs with a stop button, recent results and free disk space; click a job to
-open its log. It is a separate process that only displays `devhand status`, so the server works the same
-without it.
+**Other clients** need the same command with the argument `serve`, over stdio.
 
-## Settings
+The first time a command touches `~/Documents`, `~/Desktop` or `~/Downloads`, macOS asks whether devhand may.
 
-Optional, in `~/.devhand/config.json`:
+**Menu bar icon (optional).** `scripts/install-menubar.sh` adds the panel shown above. It lists connected clients,
+running jobs with a stop button and recent results. Click a job to open its log.
 
-| Key | Default | Meaning |
-|---|---|---|
-| `shell` | `$SHELL` | zsh or bash |
-| `deny` | `[]` | More names `read` and `edit` refuse, `*` allowed |
-| `log_cap_mb` | 256 | A job whose log grows beyond this is stopped |
-| `keep_days` | 7 | Finished jobs are deleted after this |
-| `keep_mb` | 1024 | Total size of finished jobs kept |
+**Update:** `git pull`, then run the same scripts again. **Remove:** `scripts/uninstall.sh`.
+
+## Use
+
+Ask your assistant as usual: "run the tests", "why does this build fail?". It has five tools:
+
+| Tool | What it does |
+|---|---|
+| `run` | Runs a shell command. Returns the exit code and output, or a job id if it needs longer. |
+| `job_poll` | Follows a job, or lists recent jobs. |
+| `job_kill` | Stops a job and everything it started. |
+| `read` | Reads text files with line numbers. |
+| `edit` | Replaces exact text or writes whole files, several at once. If one check fails, nothing is written. |
+
+A command that finishes in time:
+
+```text
+run  {"cmd": "cargo test", "cwd": "~/code/my-project"}
+
+job=57gvaqq3gr exit=0 dur=6.2s bytes=1843 next_offset=1843 log=/Users/you/.devhand/jobs/57gvaqq3gr/out.log
+running 24 tests
+...
+```
+
+A command that needs longer. The first call returns, the job goes on:
+
+```text
+run  {"cmd": "cargo bench", "cwd": "~/code/my-project"}
+
+job=57gvaqr5pe state=running dur=20.0s bytes=512 next_offset=512 log=...
+
+job_poll  {"id": "57gvaqr5pe", "offset": 512}
+
+job=57gvaqr5pe exit=0 dur=38.4s bytes=2210 next_offset=2210 log=...
+```
+
+On the command line, `devhand doctor` checks the installation and `devhand status` prints clients and jobs as JSON.
 
 ## Security
 
-**`run` is a full shell with your rights.** There is no sandbox. Give it only to a client and a model you
-would hand your keyboard to, and use the client's permission settings.
+**`run` can do anything you can do in a terminal**: delete files, use your logged-in tools, send data over the
+network. An assistant also reads text written by others, such as web pages and issues, and can be misled by it.
 
-`read` and `edit` refuse common secret paths (`.env`, `~/.ssh`, `~/.aws`, key files). That prevents
-accidents; `run` can still reach them. Commands and logs are kept in `~/.devhand`, readable only by you.
+- Use devhand only with a client and a model you would let type into your terminal.
+- Use your client's permission settings. `read` and `job_poll` only read. `run`, `edit` and `job_kill` change things.
+- `read` and `edit` refuse paths that usually hold secrets: `.env`, `~/.ssh`, `~/.aws`, key files. This prevents
+  accidents. It is not a barrier, because `run` can still read them.
+- Commands and their output are stored in `~/.devhand`, readable only by you, and deleted after 7 days.
+- devhand itself never uses the network.
 
-## Performance
+Found a vulnerability? Please
+[report it privately](https://github.com/darkcite/devhand/security/advisories/new) instead of opening an issue.
 
-Measured on an Apple M5 (median, request to reply over the pipe):
+## Settings
 
-| Call | Time | Heap allocations |
+Optional. Create `~/.devhand/config.json`, then restart your client:
+
+| Key | Default | Meaning |
 |---|---|---|
-| `ping` | 8 µs | 0 |
-| `job_poll`, 20 KB of output | 44 µs | 0 |
-| `read`, 300 lines | 57 µs | 0 |
-| `run true` | 3.1 ms (a bare `zsh -c true`: 2.2 ms) | not counted, see below |
+| `shell` | your login shell | Path to zsh or bash |
+| `deny` | `[]` | More file or folder names that `read` and `edit` refuse. `*` matches anything |
+| `log_cap_mb` | `256` | Stop a job when its log grows beyond this |
+| `keep_days` | `7` | Delete finished jobs after this many days |
+| `keep_mb` | `1024` | Delete the oldest finished jobs above this total size |
 
-- **No allocation once warm.** Each worker owns its buffers. Requests are parsed in place, and string
-  arguments are slices of the request. `tests/allocations.rs` fails if one call allocates.
-- **One copy per reply.** Output goes from the kernel into a buffer, then is cleaned and escaped straight
-  into the reply. Every copy is marked `COPY:` with its reason. Files and logs are not memory-mapped: a
-  file truncated by another program would crash the server.
-- **No hand-over.** The thread that reads a request answers it.
-- **No polling.** The end of a job arrives as a kernel event.
-- **Exceptions.** Starting a job creates files and two processes, which takes milliseconds; `edit` builds
-  new file contents and waits for the disk; lists and errors are rare. These paths allocate.
+```json
+{ "deny": ["*.sqlite", "private"], "keep_days": 3 }
+```
+
+## Good to know
+
+- **Several sessions, one Mac.** devhand keeps sessions apart, but your projects are shared. Two sessions building
+  the same folder wait for each other's build lock, and two using git in the same clone can collide. Give each its
+  own clone or worktree.
+- **All sessions see all jobs.** `job_poll` without an id lists every session's jobs, so that work can be picked
+  up again. The assistant is told to stop only jobs it started.
+- **Shell functions and aliases** from `~/.zshrc` are not loaded. Use `zsh -ic 'my-function'`.
+- **Interactive programs** do not work, because there is no terminal. For tools that only check for one, try
+  `script -q /dev/null <command>`.
+- **The Mac stays awake** while a job runs, except when you close the lid.
+
+## Problems
+
+| What you see | What to do |
+|---|---|
+| The tools do not appear in the client | Quit and reopen the client. Check the path in its configuration. |
+| `command not found` | Run `devhand doctor` and look at `PATH`. devhand takes it from your login shell. |
+| `Operation not permitted` in `~/Documents` | System Settings, Privacy & Security, Files & Folders: allow devhand. |
+| macOS asks for access again after an update | The signature changed. Do not delete the `devhand-local` certificate from your keychain. |
+| A reply was lost | Ask the assistant to list recent jobs. The job is still there. |
+| `state=lost` | The job's supervisor was killed, for example by a restart of the Mac. The log up to then is kept. |
+
+## How it works
+
+Each job has its own supervisor process and its own folder with the command, the log and the result. That is all
+the state there is. [docs/architecture.md](docs/architecture.md) explains the design, the reasons behind it and
+where the time goes.
 
 ## Development
 
 ```sh
 cargo test
-cargo test --release --features count-alloc --test allocations
 cargo clippy --all-targets
+cargo fmt
 ```
 
-`serde_json` is a test dependency only: the tests check the built-in parser against it, also on 200,000
-randomly damaged documents.
+`cargo test` also works on Linux, which is handy for a quick check, but devhand is made for macOS. Issues and pull
+requests are welcome. For a larger change, please open an issue first.
 
-The integration tests drive the real binary over stdio. MCP revisions 2024-11-05 to 2025-11-25 are
-supported; newer clients fall back to them.
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. Contributions are accepted under the same
+terms.
