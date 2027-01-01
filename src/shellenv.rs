@@ -45,7 +45,7 @@ pub fn get() -> &'static ShellEnv {
 }
 
 fn capture() -> Option<BTreeMap<String, String>> {
-    let mut child = Command::new(util::shell())
+    let mut child = Command::new(&util::config().shell)
         .args(["-lic", SCRIPT])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

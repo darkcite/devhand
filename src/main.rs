@@ -3,14 +3,21 @@
 //! `serve` speaks JSON-RPC to the client. Every command runs under its own
 //! `supervise` process, so jobs outlive the server and the client.
 
+use std::io::Write;
+
+#[cfg(feature = "count-alloc")]
+mod count;
 mod files;
 mod job;
+mod json;
+mod presence;
 mod proto;
 mod shellenv;
 mod supervise;
 mod text;
 mod tools;
 mod util;
+mod watch;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,16 +25,45 @@ fn main() {
         Some("serve") => proto::serve(),
         Some("supervise") if args.len() == 2 => supervise::main(std::path::Path::new(&args[1])),
         Some("doctor") => doctor(),
+        Some("status") => {
+            println!("{}", status());
+            0
+        }
+        Some("kill") if args.len() == 2 => match job::Id::parse(&args[1]).and_then(job::kill) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
         Some("version" | "--version" | "-V") => {
             println!("devhand {}", env!("CARGO_PKG_VERSION"));
             0
         }
         _ => {
-            eprintln!("usage: devhand serve | doctor | version");
+            eprintln!("usage: devhand serve | status | kill <job> | doctor | version");
             2
         }
     };
     std::process::exit(code);
+}
+
+/// Machine-readable overview, used by the menu bar app.
+fn status() -> String {
+    let mut out = Vec::new();
+    let _ = write!(
+        out,
+        r#"{{"version":"{}","free_gib":{:.1},"jobs_dir":"#,
+        env!("CARGO_PKG_VERSION"),
+        util::free_gib()
+    );
+    json::string(&mut out, &job::jobs_dir().to_string_lossy());
+    out.extend_from_slice(br#","servers":"#);
+    presence::list(&mut out);
+    out.push(b',');
+    job::overview(&mut out, 12);
+    out.push(b'}');
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Prints what is needed to diagnose an installation without the client.
@@ -38,7 +74,7 @@ fn doctor() -> i32 {
         std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string())
     );
     println!("state     {}", util::root().display());
-    println!("shell     {}", util::shell());
+    println!("shell     {}", util::config().shell);
     let env = shellenv::get();
     println!(
         "env       {} variables, captured from login shell: {}",
@@ -52,21 +88,23 @@ fn doctor() -> i32 {
         Ok(d) => println!("Documents readable, {} entries", d.count()),
         Err(e) => println!("Documents NOT readable: {e}"),
     }
-    let args = job::RunArgs {
-        cmd: "echo round-trip-ok".into(),
+    let run = job::Run {
+        cmd: "echo round-trip-ok",
         cwd: util::home(),
-        ..Default::default()
+        env: std::iter::empty(),
+        stdin: None,
+        max_runtime_s: None,
     };
-    match job::start(&args) {
-        Ok(id) => {
-            let never = std::sync::atomic::AtomicBool::new(false);
-            job::wait(&id, std::time::Duration::from_secs(10), &never);
-            println!("job       {}", job::report(&id, None).unwrap_or_else(|e| e));
-            0
-        }
+    let result = job::start(&run).and_then(|id| {
+        job::wait(id, std::time::Duration::from_secs(10), &std::sync::atomic::AtomicBool::new(false));
+        std::fs::read_to_string(id.dir().join("out.log")).map_err(|e| e.to_string())
+    });
+    match result {
+        Ok(text) => println!("job       {}", text.trim_end()),
         Err(e) => {
             println!("job       FAILED: {e}");
-            1
+            return 1;
         }
     }
+    0
 }

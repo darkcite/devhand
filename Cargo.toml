@@ -1,6 +1,6 @@
 [package]
 name = "devhand"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Minimal MCP server that gives an AI assistant a durable native shell and safe file edits"
 repository = "https://github.com/darkcite/devhand"
@@ -8,8 +8,14 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+sha2 = "0.11"
+
+[dev-dependencies]
 serde_json = "1"
-sha2 = "0.10"
+
+[features]
+# Counts heap allocations, for tests/allocations.rs.
+count-alloc = []
 
 [profile.release]
 lto = true

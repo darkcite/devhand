@@ -131,7 +131,13 @@ fn protocol() {
     assert!(s.call("run", json!({ "cmd": "true", "waitms": 1 })).unwrap_err().contains("unknown argument"));
     let r = s.request("initialize", json!({ "protocolVersion": "1900-01-01" }));
     assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
-    s.close();
+    // A client may also write everything at once and close its end.
+    s.raw(&(0..50).map(|i| format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}}", 900 + i)).collect::<Vec<_>>().join("\n"));
+    drop(s.stdin.take());
+    for i in 0..50 {
+        assert!(s.receive(900 + i, Duration::from_secs(5)).is_some(), "ping {i}");
+    }
+    assert!(s.child.wait().unwrap().success());
 }
 
 #[test]
@@ -207,6 +213,42 @@ fn waits_are_bounded_and_parallel() {
         let r = s.receive(p, Duration::from_secs(10)).unwrap();
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().ends_with("a\nb\n"));
     }
+}
+
+/// With every worker taken, calls still get an answer: they just stop waiting.
+#[test]
+fn more_calls_than_workers() {
+    let home = scratch("crowd");
+    let mut s = Server::start(&home);
+    let out = s.call("run", json!({ "cmd": "sleep 4; echo b", "wait_ms": 0 })).unwrap();
+    let id = field(&out, "job").to_owned();
+    let polls: Vec<u64> = (0..100)
+        .map(|_| s.send("tools/call", json!({ "name": "job_poll", "arguments": { "id": id } })))
+        .collect();
+    let t = Instant::now();
+    assert!(s.run("echo quick").starts_with("job="));
+    assert!(t.elapsed() < Duration::from_secs(3), "blocked for {:?}", t.elapsed());
+    for p in polls {
+        assert!(s.receive(p, Duration::from_secs(10)).is_some());
+    }
+}
+
+/// The end of a job is noticed at once, not at the next poll.
+#[test]
+#[cfg(target_os = "macos")]
+fn end_is_noticed_quickly() {
+    let home = scratch("latency");
+    let mut s = Server::start(&home);
+    s.run("true");
+    let mut late: Vec<Duration> = (0..9)
+        .map(|_| {
+            let t = Instant::now();
+            s.run("sleep 0.5");
+            t.elapsed().saturating_sub(Duration::from_millis(500))
+        })
+        .collect();
+    late.sort();
+    assert!(late[4] < Duration::from_millis(40), "{late:?}");
 }
 
 #[test]
@@ -323,7 +365,7 @@ fn files_read_and_edit() {
     Command::new("chmod").arg("755").arg(&a).status().unwrap();
 
     let out = s.call("read", json!({ "files": [{ "path": a, "start": 2, "count": 1 }, { "path": home.join("none") }] })).unwrap();
-    assert!(out.contains("lines 2-2 of 3") && out.contains("2\ttwo\n") && out.contains("ERROR"), "{out}");
+    assert!(out.contains("lines 2-2 of 3 ") && out.contains("2\ttwo\n") && out.contains("ERROR"), "{out}");
     let rev = field(&out, "rev").to_owned();
 
     // All or nothing: the second file fails, so the first stays as it was.
@@ -373,7 +415,7 @@ fn old_jobs_are_pruned_and_state_is_private() {
     let big = s.run("head -c 1500000 /dev/zero | tr '\\0' 'x'");
     let running = s.call("run", json!({ "cmd": "head -c 1500000 /dev/zero; sleep 30", "wait_ms": 500 })).unwrap();
     let dir = Path::new(field(&big, "log")).parent().unwrap();
-    for f in ["cmd", "spec.json", "out.log", "status.json"] {
+    for f in ["cmd", "spec", "out.log", "status"] {
         assert_eq!(std::fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o77, 0, "{f}");
     }
     assert!(s.run("while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done").contains("reason=log_cap"));
@@ -382,4 +424,35 @@ fn old_jobs_are_pruned_and_state_is_private() {
     std::thread::sleep(Duration::from_secs(2));
     assert!(s.call("job_poll", json!({ "id": field(&big, "job") })).is_err());
     assert!(s.call("job_kill", json!({ "id": field(&running, "job") })).unwrap().contains("killed"));
+}
+
+#[test]
+fn status_shows_servers_and_jobs() {
+    let home = scratch("status");
+    let devhand = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_devhand"))
+            .args(args).env("DEVHAND_HOME", home.join("state")).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let status = || serde_json::from_str::<Value>(&devhand(&["status"]).1).unwrap();
+    assert_eq!(status()["servers"], json!([]));
+
+    let (mut a, b) = (Server::start(&home), Server::start(&home));
+    a.run("echo one\nexit 4");
+    let out = a.call("run", json!({ "cmd": "sleep 30", "wait_ms": 0 })).unwrap();
+    let id = field(&out, "job").to_owned();
+    std::thread::sleep(Duration::from_millis(300));
+    let s = status();
+    assert_eq!(s["servers"].as_array().unwrap().len(), 2);
+    assert_eq!(s["servers"][0]["client"], "unknown");
+    assert_eq!((&s["running"][0]["id"], &s["running"][0]["cmd"]), (&json!(id), &json!("sleep 30")));
+    assert_eq!((&s["finished"][0]["exit"], &s["finished"][0]["cmd"]), (&json!(4), &json!("echo one ; exit 4")));
+
+    assert!(devhand(&["kill", &id]).0);
+    assert!(!devhand(&["kill", "nosuchjob"]).0);
+    b.close();
+    drop(a);
+    let s = status();
+    assert_eq!((&s["servers"], &s["running"]), (&json!([]), &json!([])));
+    assert_eq!(s["finished"][0]["reason"], "killed");
 }

@@ -55,7 +55,18 @@ Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.j
 }
 ```
 
-`devhand doctor` prints the captured environment, folder access and a test job.
+`devhand status` prints servers and jobs as JSON. `devhand doctor` prints the captured environment, folder access and a test job.
+
+## Menu bar status
+
+```sh
+scripts/install-menubar.sh
+```
+
+This adds a small app next to the clock. The icon shows how many jobs are running. Click it for the
+connected clients, running jobs with a stop button, recent results and free disk space; click a job to
+open its log. It is a separate process that only displays `devhand status`, so the server works the same
+without it.
 
 ## Settings
 
@@ -77,12 +88,37 @@ would hand your keyboard to, and use the client's permission settings.
 `read` and `edit` refuse common secret paths (`.env`, `~/.ssh`, `~/.aws`, key files). That prevents
 accidents; `run` can still reach them. Commands and logs are kept in `~/.devhand`, readable only by you.
 
+## Performance
+
+Measured on an Apple M5 (median, request to reply over the pipe):
+
+| Call | Time | Heap allocations |
+|---|---|---|
+| `ping` | 8 µs | 0 |
+| `job_poll`, 20 KB of output | 44 µs | 0 |
+| `read`, 300 lines | 57 µs | 0 |
+| `run true` | 3.1 ms (a bare `zsh -c true`: 2.2 ms) | not counted, see below |
+
+- **No allocation once warm.** Each worker owns its buffers. Requests are parsed in place, and string
+  arguments are slices of the request. `tests/allocations.rs` fails if one call allocates.
+- **One copy per reply.** Output goes from the kernel into a buffer, then is cleaned and escaped straight
+  into the reply. Every copy is marked `COPY:` with its reason. Files and logs are not memory-mapped: a
+  file truncated by another program would crash the server.
+- **No hand-over.** The thread that reads a request answers it.
+- **No polling.** The end of a job arrives as a kernel event.
+- **Exceptions.** Starting a job creates files and two processes, which takes milliseconds; `edit` builds
+  new file contents and waits for the disk; lists and errors are rare. These paths allocate.
+
 ## Development
 
 ```sh
 cargo test
+cargo test --release --features count-alloc --test allocations
 cargo clippy --all-targets
 ```
+
+`serde_json` is a test dependency only: the tests check the built-in parser against it, also on 200,000
+randomly damaged documents.
 
 The integration tests drive the real binary over stdio. MCP revisions 2024-11-05 to 2025-11-25 are
 supported; newer clients fall back to them.
